@@ -2,24 +2,40 @@
 
 [简体中文](README.zh-CN.md)
 
-Java research prototype for privacy-preserving contact tracing over timestamped GPS trajectories. It maps geographic coordinates to three-dimensional Cartesian coordinates and uses Paillier-based encrypted distance comparisons to identify potential proximity events.
+Which GPS samples could place two people close together at the same time? This Java prototype studies how to reduce expensive encrypted comparisons by indexing samples in time and space. The project proposal also explores irregular regions, which the code approximates with circles.
 
-## Algorithm
+## How a query narrows the search
 
-The concentric-circle index groups candidates by time and distance from reference centers. Radial bounds prune candidates within a time slice. Links between adjacent samples on a trajectory let the tree prune across time slices as well. See [ConcentricCircles.java](src/main/java/Priloc/protocol/ConcentricCircles.java), [CCircleTree.java](src/main/java/Priloc/protocol/CCircleTree.java), and [EncSquareDistance.java](src/main/java/Priloc/protocol/EncSquareDistance.java).
-
-![Concentric circles and the concentric-circle tree](img/1.png)
-
-## Build and reproduce
-
-Use JDK 17 and Maven. A fresh checkout fails to compile because the source imports `sg.smu.securecom`, which is neither bundled nor declared in `pom.xml`. Add a compatible library to the Maven build before running this command from the repository root:
-
-```sh
-mvn package
+```mermaid
+flowchart TD
+    A["GeoLife samples"] --> B["XYZ coordinates and time buckets"]
+    B --> C["Encrypted circles"]
+    C --> D["CCircleTree"]
+    Q["Query sample"] --> D
+    D --> E["Select matching time bucket"]
+    E --> F["Filter by distance to a reference center"]
+    F --> G["Test remaining circle pairs"]
+    G -.-> H["Mark adjacent samples for pruning"]
 ```
 
-Download [Microsoft Research's GeoLife GPS Trajectories](https://www.microsoft.com/en-us/download/details.aspx?id=52367). The experiment entry points are [Main.java](src/main/java/Priloc/protocol/Main.java), [Main2.java](src/main/java/Priloc/protocol/Main2.java), and [Main3.java](src/main/java/Priloc/protocol/Main3.java). Their paths are set in the source. For example, `Main` expects a date-grouped directory under `./GeoLife Trajectories 1.3/data by date/`. Match the chosen entry point's paths to your prepared dataset before running its main class with Maven's dependencies on the classpath.
+1. **Encode.** [TrajectoryReader](src/main/java/Priloc/data/TrajectoryReader.java) reads timestamped points. Three-dimensional Cartesian coordinates move trigonometry to preprocessing. The comparison uses squared chord distance, avoiding a square root.
+2. **Index.** [ConcentricCircles](src/main/java/Priloc/protocol/ConcentricCircles.java) selects a reference circle and stores encrypted squared distances in a `TreeMap`. [EncSquareDistance](src/main/java/Priloc/protocol/EncSquareDistance.java) provides the comparison operation.
+3. **Prune.** A candidate 900 m from the reference and a query 100 m from it must be at least 800 m apart by the reverse triangle inequality. Two 200 m circles cannot intersect in that example. The implementation also follows previous and next links to mark neighboring samples using configured distance thresholds.
 
-The experiments compare indexed and baseline search on selected trajectory inputs. Runtime depends on the dataset selection, preprocessing, and machine. The code is a research prototype for local experiments.
+![Index structure · 同心圆与跨时间片链接](img/1.png)
+![Candidate pruning · 时间片内和跨时间片裁剪](img/2.png)
 
-[License](LICENSE) · [C++ implementation](https://github.com/liukanshan1/PrivateTrace-CoreCPP) · [Web demo](https://github.com/SCUT-CS/PrivateTrace-Backend)
+## Reading the historical benchmark
+
+![Time and communication by pruning strategy · 不同裁剪策略的耗时与通信量](img/clip_image020.png)
+
+The original GeoLife chart uses the left axis for time and the right axis for communication. Hybrid pruning took roughly 100 s and 15 MB, versus 210 s and 30 MB without pruning. The second strategy alone came close to the hybrid result. These are approximate readings from a historical run. The chart omits hardware and repeat counts, so it cannot establish a general speedup or complexity bound. [Scaling plot](img/clip_image022.png)
+
+## Reproduction notes
+
+- **Build prerequisite.** JDK 17 and Maven. A clean `mvn package` currently stops at missing `sg.smu.securecom.keys` and `sg.smu.securecom.protocol` imports. Supply a compatible implementation in [pom.xml](pom.xml) before building. Use `mvn install` if the [web backend](https://github.com/SCUT-CS/PrivateTrace-Backend) needs the local artifact.
+- **Inputs.** [Main](src/main/java/Priloc/protocol/Main.java) loads reference files from `./GeoLife Trajectories 1.3/Data/001/Trajectory/` and queries from `Data/002/Trajectory/` under the same root. The date-grouped directory listed at the top does not supply the two arrays. Run `Priloc.protocol.Main` from the repository root with the Maven classpath. [GeoLife download](https://www.microsoft.com/en-us/download/details.aspx?id=52367)
+- **Execution.** The active loop runs `Trajectory.isIntersect` in plaintext. Encryption, tree initialization and worker dispatch are commented out in this driver. [Main2](src/main/java/Priloc/protocol/Main2.java) demonstrates triangle and polygon fitting. [CCircleTree.compare](src/main/java/Priloc/protocol/CCircleTree.java) returns `false` on an intersection.
+- **Controls.** [Constant](src/main/java/Priloc/utils/Constant.java) sets 10-minute buckets, a 200 m radius and 12 workers. `IGNORE_DATE=true` normalizes calendar dates, so samples from different days may share a bucket. Record this flag when comparing runs.
+
+[Paillier, EUROCRYPT 1999](https://dblp.org/rec/conf/eurocrypt/Paillier99.html) · [GeoLife user guide](https://www.microsoft.com/en-us/research/publication/geolife-gps-trajectory-dataset-user-guide/) · [C++](https://github.com/liukanshan1/PrivateTrace-CoreCPP) · [License](LICENSE)
